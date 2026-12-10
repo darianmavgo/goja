@@ -58,7 +58,17 @@ var (
 	reflectTypeError    = reflect.TypeOf((*error)(nil)).Elem()
 )
 
-var intCache [256]Value
+// intCacheMin/intCacheMax cover the integers that show up on every hot path:
+// loop counters, array indexes, and ASCII/Latin-1 code units from charCodeAt.
+// valueInt does not fit in an interface word, so an uncached conversion
+// allocates on every store to the VM stack. The table is intentionally
+// bounded: every entry is a live interface the GC must scan.
+const (
+	intCacheMin = -256
+	intCacheMax = 4096 // exclusive
+)
+
+var intCache [intCacheMax - intCacheMin]Value
 
 // Value represents an ECMAScript value.
 //
@@ -1213,7 +1223,7 @@ func typeErrorResult(throw bool, args ...interface{}) {
 }
 
 func init() {
-	for i := 0; i < 256; i++ {
-		intCache[i] = valueInt(i - 256)
+	for i := intCacheMin; i < intCacheMax; i++ {
+		intCache[i-intCacheMin] = valueInt(i)
 	}
 }

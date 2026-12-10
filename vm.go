@@ -529,8 +529,8 @@ type instruction interface {
 }
 
 func intToValue(i int64) Value {
-	if idx := 256 + i; idx >= 0 && idx < 256 {
-		return intCache[idx]
+	if i >= intCacheMin && i < intCacheMax {
+		return intCache[int(i-intCacheMin)]
 	}
 	if i >= -maxInt && i <= maxInt {
 		return valueInt(i)
@@ -663,6 +663,35 @@ func (s *stash) getByName(name unistring.String, strict bool) (v Value, exists b
 		return v, true
 	}
 	return nil, false
+}
+
+// setByName assigns an existing binding in this stash without allocating a
+// reference object. It returns false when name is not bound here. Object
+// stashes (with) are left to getRefByName; this only handles declarative stashes.
+func (s *stash) setByName(name unistring.String, val Value, strict bool) bool {
+	if s.obj != nil {
+		return false
+	}
+	idx, exists := s.names[name]
+	if !exists {
+		return false
+	}
+	i := int(idx &^ maskTyp)
+	if idx&maskVar == 0 {
+		if idx&maskConst != 0 {
+			if strict || idx&maskStrict != 0 {
+				panic(errAssignToConst)
+			}
+			return true
+		}
+		if s.values[i] == nil {
+			panic(errAccessBeforeInit)
+		}
+		s.values[i] = val
+		return true
+	}
+	s.values[i] = val
+	return true
 }
 
 func (s *stash) getRefByName(name unistring.String, strict bool) ref {

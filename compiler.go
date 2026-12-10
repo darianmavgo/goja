@@ -514,6 +514,24 @@ func (s *scope) lookupName(name unistring.String) (binding *binding, noDynamics 
 	}
 }
 
+// needsDynamicResolve reports whether a free name (one that is not a local
+// binding) must be resolved by walking the runtime environment chain.
+// That walk allocates a reference object on every update. The root scope is
+// marked dynamic so global lexical bindings and direct eval work, but that
+// flag alone does not require the allocating path: with no with-statement
+// and no direct eval, a free name is either a global binding or a ReferenceError.
+func (s *scope) needsDynamicResolve() bool {
+	for sc := s; sc != nil; sc = sc.outer {
+		if sc.outer == nil {
+			return sc.eval
+		}
+		if sc.dynamic || sc.dynLookup || sc.eval {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *scope) lookupThis() (*binding, bool) {
 	toStash := false
 	for curScope := s; curScope != nil; curScope = curScope.outer {

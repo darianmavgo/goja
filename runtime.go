@@ -2086,6 +2086,108 @@ func (r *Runtime) toValue(i interface{}, origValue reflect.Value) Value {
 }
 
 func (r *Runtime) wrapReflectFunc(value reflect.Value) func(FunctionCall) Value {
+	if fast := wrapFastFunc(value); fast != nil {
+		return fast
+	}
+	return r.wrapReflectFuncSlow(value)
+}
+
+// goStringArg matches toReflectValue's string conversion: null and undefined
+// become "", everything else uses the ordinary String() conversion.
+func goStringArg(v Value) string {
+	if v == nil || v == _undefined || v == _null {
+		return ""
+	}
+	et := v.ExportType()
+	if et == nil || et == reflectTypeNil {
+		return ""
+	}
+	return v.String()
+}
+
+// wrapFastFunc avoids reflect.Call for the signatures host objects use most
+// (DOM-style getters and setters). Anything else falls back to wrapReflectFuncSlow.
+func wrapFastFunc(value reflect.Value) func(FunctionCall) Value {
+	typ := value.Type()
+	if typ.IsVariadic() || typ.NumIn() > 2 || typ.NumOut() > 1 {
+		return nil
+	}
+	switch f := value.Interface().(type) {
+	case func():
+		return func(FunctionCall) Value {
+			f()
+			return _undefined
+		}
+	case func() string:
+		return func(FunctionCall) Value {
+			return newStringValue(f())
+		}
+	case func() int:
+		return func(FunctionCall) Value {
+			return intToValue(int64(f()))
+		}
+	case func() int64:
+		return func(FunctionCall) Value {
+			return intToValue(f())
+		}
+	case func() bool:
+		return func(FunctionCall) Value {
+			return valueBool(f())
+		}
+	case func(string):
+		return func(call FunctionCall) Value {
+			f(goStringArg(call.Argument(0)))
+			return _undefined
+		}
+	case func(string) string:
+		return func(call FunctionCall) Value {
+			return newStringValue(f(goStringArg(call.Argument(0))))
+		}
+	case func(string) int:
+		return func(call FunctionCall) Value {
+			return intToValue(int64(f(goStringArg(call.Argument(0)))))
+		}
+	case func(string) bool:
+		return func(call FunctionCall) Value {
+			return valueBool(f(goStringArg(call.Argument(0))))
+		}
+	case func(string, string):
+		return func(call FunctionCall) Value {
+			f(goStringArg(call.Argument(0)), goStringArg(call.Argument(1)))
+			return _undefined
+		}
+	case func(string, string) string:
+		return func(call FunctionCall) Value {
+			return newStringValue(f(goStringArg(call.Argument(0)), goStringArg(call.Argument(1))))
+		}
+	case func(int):
+		return func(call FunctionCall) Value {
+			f(toInt(nilSafe(call.Argument(0))))
+			return _undefined
+		}
+	case func(int) int:
+		return func(call FunctionCall) Value {
+			return intToValue(int64(f(toInt(nilSafe(call.Argument(0))))))
+		}
+	case func(int) string:
+		return func(call FunctionCall) Value {
+			return newStringValue(f(toInt(nilSafe(call.Argument(0)))))
+		}
+	case func(bool):
+		return func(call FunctionCall) Value {
+			f(nilSafe(call.Argument(0)).ToBoolean())
+			return _undefined
+		}
+	case func(bool) bool:
+		return func(call FunctionCall) Value {
+			return valueBool(f(nilSafe(call.Argument(0)).ToBoolean()))
+		}
+	default:
+		return nil
+	}
+}
+
+func (r *Runtime) wrapReflectFuncSlow(value reflect.Value) func(FunctionCall) Value {
 	return func(call FunctionCall) Value {
 		typ := value.Type()
 		nargs := typ.NumIn()
@@ -3180,19 +3282,24 @@ func growCap(newSize, oldSize, oldCap int) int {
 }
 
 func (r *Runtime) setGlobal(name unistring.String, v Value, strict bool) {
-	if ref := r.global.stash.getRefByName(name, strict); ref != nil {
-		ref.set(v)
-	} else {
-		o := r.globalObject.self
-		if strict {
-			if o.hasOwnPropertyStr(name) {
-				o.setOwnStr(name, v, true)
-			} else {
-				r.throwReferenceError(name)
-			}
-		} else {
-			o.setOwnStr(name, v, false)
+	st := &r.global.stash
+	if st.obj != nil {
+		if ref := st.getRefByName(name, strict); ref != nil {
+			ref.set(v)
+			return
 		}
+	} else if st.setByName(name, v, strict) {
+		return
+	}
+	o := r.globalObject.self
+	if strict {
+		if o.hasOwnPropertyStr(name) {
+			o.setOwnStr(name, v, true)
+		} else {
+			r.throwReferenceError(name)
+		}
+	} else {
+		o.setOwnStr(name, v, false)
 	}
 }
 
