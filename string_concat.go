@@ -12,6 +12,11 @@ import (
 
 const concatThreshold = 32
 
+// concatChunk is the largest flat piece kept on the right edge of a rope.
+// Appending one character at a time otherwise allocates a node per append;
+// folding short pieces into a chunk trades a bounded copy for far fewer objects.
+const concatChunk = 64
+
 type concatString struct {
 	// When flattened left contains the flat string, right is nil
 	left   String
@@ -183,11 +188,49 @@ func (s *concatString) Concat(other String) String {
 	if totalLen <= concatThreshold {
 		return s.flatten().Concat(other)
 	}
+	if other.Length() > 0 && other.Length() <= concatChunk {
+		left, right := s.load()
+		if right != nil {
+			if merged, ok := mergeFlatStrings(right, other, concatChunk); ok {
+				return &concatString{
+					left:   left,
+					right:  merged,
+					length: totalLen,
+				}
+			}
+		}
+	}
 	return &concatString{
 		left:   s,
 		right:  other,
 		length: totalLen,
 	}
+}
+
+// mergeFlatStrings appends two already-flat strings when the result stays within limit.
+// The original strings are left unchanged so a shared rope can still be flattened elsewhere.
+func mergeFlatStrings(left, right String, limit int) (String, bool) {
+	switch l := left.(type) {
+	case asciiString:
+		r, ok := right.(asciiString)
+		if ok && len(l)+len(r) <= limit {
+			return l + r, true
+		}
+	case unicodeString:
+		r, ok := right.(unicodeString)
+		if !ok {
+			return nil, false
+		}
+		al, bl := l.Length(), r.Length()
+		if al+bl <= limit {
+			buf := make([]uint16, 1+al+bl)
+			buf[0] = unistring.BOM
+			copy(buf[1:], l[1:])
+			copy(buf[1+al:], r[1:])
+			return unicodeString(buf), true
+		}
+	}
+	return nil, false
 }
 
 func (s *concatString) Substring(start, end int) String {

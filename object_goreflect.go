@@ -110,11 +110,22 @@ type objectGoReflect struct {
 
 	methodsValue reflect.Value
 
-	valueCache map[string]reflectValueWrapper
+	// cache holds container-field wrappers and bound methods. One pointer keeps
+	// objectGoReflect the same size as before the method cache existed; the
+	// struct is allocated only once a wrapper or method is actually stored.
+	cache *objectGoReflectCache
 
 	toString, valueOf func() Value
 
 	toJson func() interface{}
+}
+
+// objectGoReflectCache stores JS wrappers that must outlive a single property
+// get. Methods are resolved against methodsValue (a pointer), so the binding
+// stays live. The whole cache is dropped if the underlying value is replaced.
+type objectGoReflectCache struct {
+	values  map[string]reflectValueWrapper
+	methods map[string]Value
 }
 
 func (o *objectGoReflect) init() {
@@ -252,16 +263,21 @@ func (o *objectGoReflect) elemToValue(ev reflect.Value) (Value, reflectValueWrap
 }
 
 func (o *objectGoReflect) _getFieldValue(name string) Value {
-	if v := o.valueCache[name]; v != nil {
-		return v.esValue()
+	if o.cache != nil {
+		if v := o.cache.values[name]; v != nil {
+			return v.esValue()
+		}
 	}
 	if v := o._getField(name); v.IsValid() {
 		res, w := o.elemToValue(v)
 		if w != nil {
-			if o.valueCache == nil {
-				o.valueCache = make(map[string]reflectValueWrapper)
+			if o.cache == nil {
+				o.cache = &objectGoReflectCache{}
 			}
-			o.valueCache[name] = w
+			if o.cache.values == nil {
+				o.cache.values = make(map[string]reflectValueWrapper)
+			}
+			o.cache.values[name] = w
 		}
 		return res
 	}
@@ -276,10 +292,27 @@ func (o *objectGoReflect) _get(name string) Value {
 	}
 
 	if v := o._getMethod(name); v.IsValid() {
-		return o.val.runtime.toValue(v.Interface(), v)
+		return o.cachedMethod(name, v)
 	}
 
 	return nil
+}
+
+func (o *objectGoReflect) cachedMethod(name string, mv reflect.Value) Value {
+	if o.cache != nil && o.cache.methods != nil {
+		if fn := o.cache.methods[name]; fn != nil {
+			return fn
+		}
+	}
+	if o.cache == nil {
+		o.cache = &objectGoReflectCache{}
+	}
+	if o.cache.methods == nil {
+		o.cache.methods = make(map[string]Value)
+	}
+	fn := o.val.runtime.toValue(mv.Interface(), mv)
+	o.cache.methods[name] = fn
+	return fn
 }
 
 func (o *objectGoReflect) getOwnPropStr(name unistring.String) Value {
@@ -296,7 +329,7 @@ func (o *objectGoReflect) getOwnPropStr(name unistring.String) Value {
 
 	if v := o._getMethod(n); v.IsValid() {
 		return &valueProperty{
-			value:      o.val.runtime.toValue(v.Interface(), v),
+			value:      o.cachedMethod(n, v),
 			enumerable: true,
 		}
 	}
@@ -328,7 +361,10 @@ func (o *objectGoReflect) setForeignIdx(idx valueInt, val, receiver Value, throw
 func (o *objectGoReflect) _put(name string, val Value, throw bool) (has, ok bool) {
 	if o.fieldsValue.Kind() == reflect.Struct {
 		if v := o._getField(name); v.IsValid() {
-			cached := o.valueCache[name]
+			var cached reflectValueWrapper
+			if o.cache != nil {
+				cached = o.cache.values[name]
+			}
 			if cached != nil {
 				copyReflectValueWrapper(cached)
 			}
@@ -342,7 +378,7 @@ func (o *objectGoReflect) _put(name string, val Value, throw bool) (has, ok bool
 				return true, false
 			}
 			if cached != nil {
-				delete(o.valueCache, name)
+				delete(o.cache.values, name)
 			}
 			return true, true
 		}
@@ -534,6 +570,9 @@ func (o *objectGoReflect) setReflectValue(v reflect.Value) {
 	o.fieldsValue = v
 	o.origValue = v
 	o.methodsValue = v.Addr()
+	if o.cache != nil {
+		o.cache.methods = nil
+	}
 }
 
 func (o *objectGoReflect) esValue() Value {

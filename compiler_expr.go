@@ -387,7 +387,7 @@ func (e *compiledIdentifierExpr) emitVarSetter1(putOnStack bool, emitRight func(
 	e.addSrcMap()
 	c := e.c
 
-	if b, noDynamics := c.scope.lookupName(e.name); noDynamics {
+	if b, noDynamics := c.scope.lookupName(e.name); noDynamics || (b == nil && !c.scope.needsDynamicResolve()) {
 		if c.scope.strict {
 			c.checkIdentifierLName(e.name, e.offset)
 		}
@@ -399,6 +399,9 @@ func (e *compiledIdentifierExpr) emitVarSetter1(putOnStack bool, emitRight func(
 				b.emitSetP()
 			}
 		} else {
+			// Free name with a static scope chain: read it (emitRight -> emitGetter)
+			// and write it back through setGlobal. That matches resolveVar1+putValue
+			// for global var/let/const without allocating an objStrRef per update.
 			if c.scope.strict {
 				c.emit(setGlobalStrict(e.name))
 			} else {
